@@ -4,16 +4,16 @@ use std::io;
 use std::io::{Seek, SeekFrom};
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use fuser::{
     BsdFileFlags, Errno, FileAttr, FileHandle, FileType, Filesystem, FopenFlags, Generation,
-    INodeNo, KernelConfig, LockOwner, MountOption, OpenAccMode, OpenFlags, RenameFlags, ReplyAttr,
-    ReplyCreate, ReplyData, ReplyDirectory, ReplyEmpty, ReplyEntry, ReplyOpen, ReplyStatfs,
-    ReplyWrite, Request, TimeOrNow, WriteFlags,
+    INodeNo, KernelConfig, LockOwner, MountOption, OpenAccMode, OpenFlags, Owner, RenameFlags,
+    ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory, ReplyEmpty, ReplyEntry, ReplyOpen,
+    ReplyStatfs, ReplyWrite, Request, TimeOrNow, WriteFlags,
 };
 use log::{debug, error, info, warn};
 use mtp_rs::mtp::{DeviceEvent, MtpDevice};
@@ -274,6 +274,11 @@ pub struct MtpFs {
     /// The whole-object downloads in flight, so teardown can cancel them
     /// instead of dropping them. See [`crate::fill`].
     fills: Arc<FillTracker>,
+    /// Raised by [`Filesystem::destroy`], which `fuser` runs once the session
+    /// loop has ended (an external `umount`, the kernel tearing it down, or our
+    /// own unmount). `fuser`'s `BackgroundSession` doesn't expose whether its
+    /// thread is still running, so this is how the mount's owner finds out.
+    session_ended: Arc<AtomicBool>,
 }
 
 impl MtpFs {
@@ -317,6 +322,7 @@ impl MtpFs {
             full_fill_counter: Arc::new(AtomicU64::new(0)),
             full_download_limit,
             fills: Arc::new(FillTracker::default()),
+            session_ended: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -326,6 +332,12 @@ impl MtpFs {
     /// watch this and unmount when a reason shows up. See [`crate::shutdown`].
     pub fn shutdown(&self) -> Arc<Shutdown> {
         Arc::clone(&self.shutdown)
+    }
+
+    /// Whether the FUSE session serving this filesystem has ended. See the
+    /// `session_ended` field.
+    pub fn session_ended(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.session_ended)
     }
 
     /// Returns a shared handle to the MTP fetch counter.
@@ -1146,7 +1158,21 @@ impl MtpFs {
     }
 }
 
+/// The rename flag that asks for `EEXIST` rather than replacing the target:
+/// `RENAME_NOREPLACE` from `renameat2` on Linux, `RENAME_EXCL` from `renamex_np`
+/// on macOS.
+#[cfg(target_os = "linux")]
+const NO_REPLACE: RenameFlags = RenameFlags::RENAME_NOREPLACE;
+#[cfg(target_os = "macos")]
+const NO_REPLACE: RenameFlags = RenameFlags::RENAME_EXCL;
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+const NO_REPLACE: RenameFlags = RenameFlags::empty();
+
 impl Filesystem for MtpFs {
+    fn destroy(&mut self) {
+        self.session_ended.store(true, Ordering::SeqCst);
+    }
+
     fn init(&mut self, _req: &Request, _config: &mut KernelConfig) -> io::Result<()> {
         let storages = self
             .rt
@@ -1271,7 +1297,15 @@ impl Filesystem for MtpFs {
         reply.ok();
     }
 
-    fn open(&self, _req: &Request, ino: INodeNo, flags: OpenFlags, reply: ReplyOpen) {
+    fn open(
+        &self,
+        _req: &Request,
+        ino: INodeNo,
+        flags: OpenFlags,
+        // MTP objects carry no setuid/setgid bits to clear.
+        _kill_suid_gid: bool,
+        reply: ReplyOpen,
+    ) {
         let mut inner = self.inner.lock().unwrap();
         match inner.inodes.get(ino.0) {
             Some(entry) if !entry.is_dir() => {
@@ -1591,6 +1625,9 @@ impl Filesystem for MtpFs {
         _mode: u32,
         _umask: u32,
         _flags: i32,
+        _kill_suid_gid: bool,
+        // MTP objects have no owner: every file shows the mounting user's ids.
+        _owner: Owner,
         reply: ReplyCreate,
     ) {
         if self.read_only {
@@ -1663,6 +1700,7 @@ impl Filesystem for MtpFs {
         name: &OsStr,
         _mode: u32,
         _umask: u32,
+        _owner: Owner,
         reply: ReplyEntry,
     ) {
         if self.read_only {
@@ -1811,11 +1849,19 @@ impl Filesystem for MtpFs {
         name: &OsStr,
         newparent: INodeNo,
         newname: &OsStr,
-        _flags: RenameFlags,
+        flags: RenameFlags,
+        _owner: Option<Owner>,
         reply: ReplyEmpty,
     ) {
         if self.read_only {
             reply.error(Errno::EROFS);
+            return;
+        }
+        // `renameat2` (Linux) and `renamex_np` (macOS) flags. The "don't replace"
+        // flag is honored below; swapping two entries has no MTP equivalent, and
+        // fuser's contract is EINVAL for any flag a filesystem doesn't handle.
+        if !(flags - NO_REPLACE).is_empty() {
+            reply.error(Errno::EINVAL);
             return;
         }
 
@@ -1851,6 +1897,11 @@ impl Filesystem for MtpFs {
             Some(InodeKind::File { .. } | InodeKind::Directory { .. })
         ) {
             reply.error(Errno::EINVAL);
+            return;
+        }
+        if flags.intersects(NO_REPLACE) && inner.inodes.lookup(newparent_ino, newname_str).is_some()
+        {
+            reply.error(Errno::EEXIST);
             return;
         }
         if parent_ino != newparent_ino
@@ -1916,6 +1967,7 @@ impl Filesystem for MtpFs {
         _chgtime: Option<SystemTime>,
         _bkuptime: Option<SystemTime>,
         _flags: Option<BsdFileFlags>,
+        _kill_suid_gid: bool,
         reply: ReplyAttr,
     ) {
         if let Some(new_size) = size {

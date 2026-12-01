@@ -10,7 +10,7 @@
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -109,6 +109,8 @@ struct TestMount {
     unplug: UnplugSwitch,
     shutdown: Arc<Shutdown>,
     session: Arc<Mutex<Option<fuser::BackgroundSession>>>,
+    /// Raised once the FUSE session loop has ended.
+    session_ended: Arc<AtomicBool>,
 }
 
 impl TestMount {
@@ -240,6 +242,7 @@ impl TestMount {
         let fetch_counter = mtp_fs.fetch_counter();
         let full_fill_counter = mtp_fs.full_fill_counter();
         let shutdown = mtp_fs.shutdown();
+        let session_ended = mtp_fs.session_ended();
         let mount_options = mtp_fs.mount_options();
 
         let mut fuse_config = fuser::Config::default();
@@ -287,6 +290,7 @@ impl TestMount {
             unplug,
             shutdown,
             session,
+            session_ended,
         }
     }
 
@@ -312,11 +316,7 @@ impl TestMount {
 
     /// Whether the FUSE session is still serving this mount point.
     fn is_mounted(&self) -> bool {
-        self.session
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_some_and(|s| !s.guard.is_finished())
+        self.session.lock().unwrap().is_some() && !self.session_ended.load(Ordering::SeqCst)
     }
 
     /// Current count of MTP partial-read fetches.
@@ -548,6 +548,81 @@ fn test_rename_file() {
     assert!(!old_path.exists());
     let content = fs::read_to_string(&new_path).expect("read renamed file failed");
     assert_eq!(content, "rename me");
+}
+
+/// `renameat2(2)` with `flags`, as `mv --no-clobber` and `mv --exchange` call it.
+#[cfg(target_os = "linux")]
+fn renameat2(from: &Path, to: &Path, flags: libc::c_uint) -> std::io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let from = CString::new(from.as_os_str().as_bytes()).unwrap();
+    let to = CString::new(to.as_os_str().as_bytes()).unwrap();
+    // SAFETY: both paths are valid NUL-terminated strings that outlive the call.
+    let rc = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            flags,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore]
+fn rename_noreplace_refuses_an_existing_target_and_renames_onto_a_free_name() {
+    let mount = TestMount::with_setup(|backing| {
+        fs::write(backing.join("a.txt"), "a").unwrap();
+        fs::write(backing.join("b.txt"), "b").unwrap();
+    });
+    let storage = mount.storage_path();
+
+    let err = renameat2(
+        &storage.join("a.txt"),
+        &storage.join("b.txt"),
+        libc::RENAME_NOREPLACE,
+    )
+    .expect_err("RENAME_NOREPLACE must not replace b.txt");
+    assert_eq!(err.raw_os_error(), Some(libc::EEXIST));
+    assert_eq!(fs::read_to_string(storage.join("a.txt")).unwrap(), "a");
+    assert_eq!(fs::read_to_string(storage.join("b.txt")).unwrap(), "b");
+
+    renameat2(
+        &storage.join("a.txt"),
+        &storage.join("c.txt"),
+        libc::RENAME_NOREPLACE,
+    )
+    .expect("RENAME_NOREPLACE onto a free name should rename");
+    assert!(!storage.join("a.txt").exists());
+    assert_eq!(fs::read_to_string(storage.join("c.txt")).unwrap(), "a");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore]
+fn rename_exchange_is_refused_with_einval() {
+    let mount = TestMount::with_setup(|backing| {
+        fs::write(backing.join("a.txt"), "a").unwrap();
+        fs::write(backing.join("b.txt"), "b").unwrap();
+    });
+    let storage = mount.storage_path();
+
+    let err = renameat2(
+        &storage.join("a.txt"),
+        &storage.join("b.txt"),
+        libc::RENAME_EXCHANGE,
+    )
+    .expect_err("MTP has no atomic swap");
+    assert_eq!(err.raw_os_error(), Some(libc::EINVAL));
+    assert_eq!(fs::read_to_string(storage.join("a.txt")).unwrap(), "a");
+    assert_eq!(fs::read_to_string(storage.join("b.txt")).unwrap(), "b");
 }
 
 #[test]

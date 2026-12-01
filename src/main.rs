@@ -13,6 +13,7 @@ mod sparse_cache;
 mod spool;
 
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -259,6 +260,7 @@ fn main() {
     );
     let shutdown = mtp_fs.shutdown();
     let fills = mtp_fs.fills();
+    let session_ended = mtp_fs.session_ended();
     let mount_options = mtp_fs.mount_options();
 
     let mut config = fuser::Config::default();
@@ -300,7 +302,7 @@ fn main() {
             gave_up = true;
             break;
         }
-        if signalled.is_requested() || session.guard.is_finished() {
+        if signalled.is_requested() || session_ended.load(Ordering::SeqCst) {
             break;
         }
     }
