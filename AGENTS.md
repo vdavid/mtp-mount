@@ -383,6 +383,12 @@ text from drifting away from the constant the code uses.
 
 Run `just check` before committing. `cargo fmt`, `cargo clippy -D warnings`, tests for new functionality.
 
+## Dependencies
+
+- **Renovate** (`renovate.json`, each rule's `description` says why): non-majors grouped weekly and automerged on green, majors grouped monthly for a human, `mtp-rs` at any time with no age gate, security fixes at any time. Weekly lock file maintenance (Monday) refreshes the transitive deps no manifest names, in `Cargo.lock` and `fuzz/Cargo.lock` alike, and automerges on green.
+- **3-day release-age gate**, everywhere: Renovate's `minimumReleaseAge`, and `.cargo/config.toml`'s `global-min-publish-age` for any local `cargo update` or `cargo add` (cargo 1.100+; older cargo, like the MSRV job's, warns and ignores it). Versions already locked stay accepted. To take a younger version once (an advisory fix, a fresh `mtp-rs`): `CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow cargo update -p <crate> --precise <version>`.
+- **Before adding a dep**: `just deny` and the registry's latest version.
+
 ## MSRV policy
 
 - **Promise**: the Rust releases from the last 12 months, the same policy as `mtp-rs`. `rust-version` in `Cargo.toml` is the oldest stable in that window, or older if nothing needs newer, and never below `mtp-rs`'s own.
