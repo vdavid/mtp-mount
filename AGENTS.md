@@ -277,7 +277,7 @@ notices a dead session on its next operation, the USB watch only on its next pol
 - **Binary tests** (3 for `mtp-mount`, 2 for `mtp-mountd`): the clap definitions are well-formed and `--help`'s `4G` default parses back to `DEFAULT_FULL_DOWNLOAD_LIMIT`, so the help text can't drift from what the mount does. `cargo test --bins`.
 - **Integration tests** (37): mount a virtual MTP device via FUSE, exercise with `std::fs` operations including device event monitoring, partial reads, reconnects, re-keyed handles, and the whole-object fallback. Linux only (needs `libfuse3-dev`), except the one non-ignored test below. Run with `cargo test --test integration -- --ignored --test-threads=1`
 - **Daemon tests** (8, `tests/daemon.rs`): drive `Supervisor` through its command channel and assert against the real filesystem. Linux only, `cargo test --test daemon -- --ignored --test-threads=1`. See below.
-- **Fuzz targets** (4, `fuzz/`): `size`, `RangeSet`, `FileBuffer`, and `InodeTable`, each against a model. `just fuzz <target>`; `.github/workflows/fuzz.yml` runs them weekly. See `fuzz/CLAUDE.md`.
+- **Fuzz targets** (4, `fuzz/`): `size`, `RangeSet`, `FileBuffer`, and `InodeTable`, each against a model. `just fuzz <target>`; `.github/workflows/fuzz.yml` runs them weekly, and `fuzz-build.yml` builds them `--locked` on every push and PR. See `fuzz/CLAUDE.md`.
 - **Dry-run tests** (7, `tests/dry_run.rs`): inject arrivals and departures into the `--dry-run` reporter and assert on the verdict, the wording a person reads, and that a run leaves a temp mount root untouched. No FUSE, no device, so they run everywhere with plain `cargo test`.
 
 ### Testing a disconnect
@@ -385,7 +385,7 @@ Run `just check` before committing. `cargo fmt`, `cargo clippy -D warnings`, tes
 
 ## Dependencies
 
-- **Renovate** (`renovate.json`, each rule's `description` says why): non-majors grouped weekly and automerged on green, majors grouped monthly for a human, `mtp-rs` at any time with no age gate, security fixes at any time. Weekly lock file maintenance (Monday) refreshes the transitive deps no manifest names, in `Cargo.lock` and `fuzz/Cargo.lock` alike, and automerges on green.
+- **Renovate** (`renovate.json`, each rule's `description` says why): non-majors grouped weekly and automerged on green, majors grouped monthly for a human, `mtp-rs` at any time with no age gate, security fixes at any time. Weekly lock file maintenance (Monday) refreshes the transitive deps no manifest names, in `Cargo.lock` and `fuzz/Cargo.lock` alike, and automerges on green (CI builds the fuzz targets too, so a fuzz lockfile that doesn't build stays red).
 - **3-day release-age gate**, everywhere: Renovate's `minimumReleaseAge`, and `.cargo/config.toml`'s `global-min-publish-age` for any local `cargo update` or `cargo add` (cargo 1.100+; older cargo, like the MSRV job's, warns and ignores it). Versions already locked stay accepted. To take a younger version once (an advisory fix, a fresh `mtp-rs`): `CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow cargo update -p <crate> --precise <version>`.
 - **Before adding a dep**: `just deny` and the registry's latest version.
 

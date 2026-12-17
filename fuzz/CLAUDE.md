@@ -22,7 +22,9 @@ Each target's header says how it reads its input.
 
 - `just fuzz <target> [seconds]` locally.
 - `.github/workflows/fuzz.yml` runs every `[[bin]]` for five minutes each on Mondays, reading the list from
-  `Cargo.toml`, and builds every target on Rust nightly-2025-07-16.
+  `Cargo.toml`.
+- `.github/workflows/fuzz-build.yml` builds every target with `--locked` on Rust nightly-2025-07-16. `ci.yml` calls it
+  on every push and PR (gated by `CI OK`, so Renovate's automerge waits for it), and `fuzz.yml` on its schedule.
 
 ## Rules for a target (OSS Verify)
 
@@ -40,4 +42,4 @@ can't crash on any input. Its model is one Linux process whose only data is the 
 `RangeSet` is the logic inside them that can go wrong quietly.
 
 OSS Verify builds with rustc 1.90 (nightly-2025-07-16), our MSRV, but a nightly from before the 1.90 release, so the
-weekly `oss-verify-toolchain` job builds with `--ignore-rust-version`. It catches a fuzzed module that needs newer Rust.
+`fuzz-build.yml` job builds with `--ignore-rust-version`. It catches a fuzzed module that needs newer Rust.
