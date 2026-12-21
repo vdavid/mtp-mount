@@ -46,7 +46,7 @@
       "groupName": null
     },
     {
-      "description": "Hold `fuser` below 0.20 until David decides on macOS support. The code change is small (`Filesystem::destroy` takes `&self`; the `macos-no-mount` feature is gone, so `justfile`, `fuzz/Cargo.toml`, `AGENTS.md`, and `docs/releasing.md` lose that workaround), but 0.20 requires macFUSE 5.5+ with its FSKit backend on macOS 27 or later: no kext, no libfuse, no FUSE-T, which README's requirements still promise. Lift it once David accepts dropping those (and README says so), or once he picks a different macOS story. 0.21–0.23 (2026-12-18 to 2026-12-20) add more breaking API changes (typed `Filesystem` args, `ReplyCopyFileRange`, `setattr` taking `SetAttr`), so a lift likely jumps straight to the newest.",
+      "description": "Hold `fuser` below 0.20: David decided (2026-12-21) to keep supporting macOS before 27, kext macFUSE, and FUSE-T, which 0.20+ drops. The code change is small (`Filesystem::destroy` takes `&self`; the `macos-no-mount` feature is gone, so `justfile`, `fuzz/Cargo.toml`, `AGENTS.md`, and `docs/releasing.md` lose that workaround), but 0.20 requires macFUSE 5.5+ with its FSKit backend on macOS 27 or later: no kext, no libfuse, no FUSE-T, which README's requirements still promise. Lift it only if `fuser` regains those backends, or if David changes that decision; don't re-ask him each pass. 0.21–0.23 (2026-12-18 to 2026-12-20) add more breaking API changes (typed `Filesystem` args, `ReplyCopyFileRange`, `setattr` taking `SetAttr`), so a lift likely jumps straight to the newest.",
       "matchPackageNames": ["fuser"],
       "allowedVersions": "<0.20"
     },
