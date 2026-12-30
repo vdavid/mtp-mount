@@ -95,6 +95,26 @@ jobs:
       - name: Run FUSE integration tests
         run: cargo test --test integration -- --ignored --test-threads=1
 
+      # The daemon's own suite: real FUSE mounts at real paths, driven through the supervisor's command channel. All of
+      # it is `#[ignore]` (it needs FUSE), so the plain `cargo test` above never runs it.
+      - name: Run daemon tests
+        run: cargo test --test daemon -- --ignored --test-threads=1
+
+  # Licenses, advisories, banned crates, and sources, per deny.toml. Same check as `just deny`.
+  deny:
+    name: Dependency check (cargo-deny)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Run cargo-deny
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command: check
+          log-level: warn
+
   # Builds every fuzz target with `--locked`, so a fuzz lockfile that doesn't build (Renovate's lock file maintenance
   # automerges on green) fails here instead of on the next Monday fuzz run. Defined once in fuzz-build.yml, which
   # fuzz.yml also calls.
@@ -104,7 +124,7 @@ jobs:
   ci-ok:
     name: CI OK
     runs-on: ubuntu-latest
-    needs: [check, msrv, integration, fuzz-build]
+    needs: [check, msrv, integration, deny, fuzz-build]
     if: always()
     steps:
       - name: Check all jobs passed
